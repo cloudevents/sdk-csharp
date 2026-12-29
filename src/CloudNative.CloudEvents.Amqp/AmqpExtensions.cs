@@ -119,6 +119,16 @@ public static class AmqpExtensions
                     }
                     cloudEvent[attributeName] = (DateTimeOffset) dt;
                 }
+                // The AMQP binding maps integers to AMQP long, but this SDK writes AMQP int by default.
+                // Accept both.
+                else if (property.Value is long number)
+                {
+                    if (number < int.MinValue || number > int.MaxValue)
+                    {
+                        throw new ArgumentException($"Value {number} for attribute '{attributeName}' is out of range for a CloudEvents integer", nameof(message));
+                    }
+                    cloudEvent[attributeName] = (int) number;
+                }
                 // URIs are serialized as strings, but we need to convert them back to URIs.
                 // It's simplest to let CloudEvent do this for us.
                 else if (property.Value is string text)
@@ -162,7 +172,18 @@ public static class AmqpExtensions
     /// <param name="contentMode">Content mode. Structured or binary.</param>
     /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
     public static Message ToAmqpMessage(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter) =>
-        ToAmqpMessage(cloudEvent, contentMode, formatter, AmqpHeaderColonPrefix);
+        ToAmqpMessage(cloudEvent, contentMode, formatter, new AmqpMessageOptions());
+
+    /// <summary>
+    /// Converts a CloudEvent to <see cref="Message"/> using the specified options and the same property prefix as
+    /// <see cref="ToAmqpMessage(CloudEvent, ContentMode, CloudEventFormatter)"/>.
+    /// </summary>
+    /// <param name="cloudEvent">The CloudEvent to convert. Must not be null, and must be a valid CloudEvent.</param>
+    /// <param name="contentMode">Content mode. Structured or binary.</param>
+    /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
+    /// <param name="options">The options to use within the conversion. Must not be null.</param>
+    public static Message ToAmqpMessage(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter, AmqpMessageOptions options) =>
+        ToAmqpMessage(cloudEvent, contentMode, formatter, options, AmqpHeaderColonPrefix);
 
     /// <summary>
     /// Converts a CloudEvent to <see cref="Message"/> using a property prefix of "cloudEvents_". This prefix was introduced as the preferred
@@ -172,7 +193,18 @@ public static class AmqpExtensions
     /// <param name="contentMode">Content mode. Structured or binary.</param>
     /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
     public static Message ToAmqpMessageWithUnderscorePrefix(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter) =>
-        ToAmqpMessage(cloudEvent, contentMode, formatter, AmqpHeaderUnderscorePrefix);
+        ToAmqpMessageWithUnderscorePrefix(cloudEvent, contentMode, formatter, new AmqpMessageOptions());
+
+    /// <summary>
+    /// Converts a CloudEvent to <see cref="Message"/> using a property prefix of "cloudEvents_" and the specified options.
+    /// See <see cref="ToAmqpMessageWithUnderscorePrefix(CloudEvent, ContentMode, CloudEventFormatter)"/> for details of the prefix.
+    /// </summary>
+    /// <param name="cloudEvent">The CloudEvent to convert. Must not be null, and must be a valid CloudEvent.</param>
+    /// <param name="contentMode">Content mode. Structured or binary.</param>
+    /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
+    /// <param name="options">The options to use within the conversion. Must not be null.</param>
+    public static Message ToAmqpMessageWithUnderscorePrefix(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter, AmqpMessageOptions options) =>
+        ToAmqpMessage(cloudEvent, contentMode, formatter, options, AmqpHeaderUnderscorePrefix);
 
     /// <summary>
     /// Converts a CloudEvent to <see cref="Message"/> using a property prefix of "cloudEvents:". This prefix
@@ -182,14 +214,26 @@ public static class AmqpExtensions
     /// <param name="contentMode">Content mode. Structured or binary.</param>
     /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
     public static Message ToAmqpMessageWithColonPrefix(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter) =>
-        ToAmqpMessage(cloudEvent, contentMode, formatter, AmqpHeaderColonPrefix);
+        ToAmqpMessageWithColonPrefix(cloudEvent, contentMode, formatter, new AmqpMessageOptions());
 
-    private static Message ToAmqpMessage(CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter, string prefix)
+    /// <summary>
+    /// Converts a CloudEvent to <see cref="Message"/> using a property prefix of "cloudEvents:" and the specified options.
+    /// See <see cref="ToAmqpMessageWithColonPrefix(CloudEvent, ContentMode, CloudEventFormatter)"/> for details of the prefix.
+    /// </summary>
+    /// <param name="cloudEvent">The CloudEvent to convert. Must not be null, and must be a valid CloudEvent.</param>
+    /// <param name="contentMode">Content mode. Structured or binary.</param>
+    /// <param name="formatter">The formatter to use within the conversion. Must not be null.</param>
+    /// <param name="options">The options to use within the conversion. Must not be null.</param>
+    public static Message ToAmqpMessageWithColonPrefix(this CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter, AmqpMessageOptions options) =>
+        ToAmqpMessage(cloudEvent, contentMode, formatter, options, AmqpHeaderColonPrefix);
+
+    private static Message ToAmqpMessage(CloudEvent cloudEvent, ContentMode contentMode, CloudEventFormatter formatter, AmqpMessageOptions options, string prefix)
     {
         Validation.CheckCloudEventArgument(cloudEvent, nameof(cloudEvent));
         Validation.CheckNotNull(formatter, nameof(formatter));
+        Validation.CheckNotNull(options, nameof(options));
 
-        var applicationProperties = MapHeaders(cloudEvent, prefix);
+        var applicationProperties = MapHeaders(cloudEvent, options, prefix);
         RestrictedDescribed bodySection;
         Properties properties;
 
@@ -218,7 +262,7 @@ public static class AmqpExtensions
         };
     }
 
-    private static ApplicationProperties MapHeaders(CloudEvent cloudEvent, string prefix)
+    private static ApplicationProperties MapHeaders(CloudEvent cloudEvent, AmqpMessageOptions options, string prefix)
     {
         var applicationProperties = new ApplicationProperties();
         var properties = applicationProperties.Map;
@@ -243,6 +287,7 @@ public static class AmqpExtensions
                 // AMQPNetLite doesn't support DateTimeOffset values, so convert to UTC.
                 // That means we can't roundtrip events with non-UTC timestamps, but that's not awful.
                 DateTimeOffset dto => dto.UtcDateTime,
+                int number when options.WriteIntegersAsLong => (long) number,
                 _ => pair.Value
             };
             properties.Add(propKey, propValue);
