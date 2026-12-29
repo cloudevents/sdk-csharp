@@ -115,6 +115,70 @@ public class AmqpTest
         AssertDecodeThenEqual(cloudEvent, message);
     }
 
+    [Theory]
+    [InlineData(42L, 42)]
+    [InlineData((long) int.MinValue, int.MinValue)]
+    [InlineData((long) int.MaxValue, int.MaxValue)]
+    public void BinaryMode_ReadsLongAsInteger(long amqpValue, int expectedValue)
+    {
+        var message = CreateSampleCloudEvent().ToAmqpMessage(ContentMode.Binary, new JsonEventFormatter());
+        message.ApplicationProperties["cloudEvents:myint"] = amqpValue;
+
+        var decoded = Message.Decode(message.Encode()).ToCloudEvent(new JsonEventFormatter(), IntegerExtension);
+        Assert.Equal(expectedValue, decoded[IntegerExtension]);
+    }
+
+    [Theory]
+    [InlineData((long) int.MinValue - 1)]
+    [InlineData((long) int.MaxValue + 1)]
+    public void BinaryMode_RejectsLongOutOfRange(long amqpValue)
+    {
+        var message = CreateSampleCloudEvent().ToAmqpMessage(ContentMode.Binary, new JsonEventFormatter());
+        message.ApplicationProperties["cloudEvents:myint"] = amqpValue;
+
+        var decoded = Message.Decode(message.Encode());
+        var exception = Assert.Throws<ArgumentException>(() => decoded.ToCloudEvent(new JsonEventFormatter(), IntegerExtension));
+        Assert.Contains("out of range", exception.Message);
+    }
+
+    [Fact]
+    public void BinaryMode_WritesIntegerAsIntByDefault()
+    {
+        var cloudEvent = CreateSampleCloudEvent();
+        cloudEvent[IntegerExtension] = 42;
+        var formatter = new JsonEventFormatter();
+
+        AssertIntegerProperty(42, cloudEvent.ToAmqpMessage(ContentMode.Binary, formatter), "cloudEvents:myint");
+        AssertIntegerProperty(42, cloudEvent.ToAmqpMessageWithColonPrefix(ContentMode.Binary, formatter), "cloudEvents:myint");
+        AssertIntegerProperty(42, cloudEvent.ToAmqpMessageWithUnderscorePrefix(ContentMode.Binary, formatter), "cloudEvents_myint");
+    }
+
+    [Fact]
+    public void BinaryMode_WriteIntegersAsLong()
+    {
+        var cloudEvent = CreateSampleCloudEvent();
+        cloudEvent[IntegerExtension] = 42;
+        var formatter = new JsonEventFormatter();
+        var options = new AmqpMessageOptions { WriteIntegersAsLong = true };
+
+        AssertIntegerProperty(42L, cloudEvent.ToAmqpMessage(ContentMode.Binary, formatter, options), "cloudEvents:myint");
+        AssertIntegerProperty(42L, cloudEvent.ToAmqpMessageWithColonPrefix(ContentMode.Binary, formatter, options), "cloudEvents:myint");
+        AssertIntegerProperty(42L, cloudEvent.ToAmqpMessageWithUnderscorePrefix(ContentMode.Binary, formatter, options), "cloudEvents_myint");
+    }
+
+    private static CloudEventAttribute IntegerExtension { get; } =
+        CloudEventAttribute.CreateExtension("myint", CloudEventAttributeType.Integer);
+
+    /// <summary>
+    /// Checks both the value and the type of the property on the wire, and that the event still has an integer attribute.
+    /// </summary>
+    private static void AssertIntegerProperty(object expectedValue, Message message, string propertyName)
+    {
+        var decoded = Message.Decode(message.Encode());
+        Assert.Equal(expectedValue, decoded.ApplicationProperties[propertyName]);
+        Assert.Equal(42, decoded.ToCloudEvent(new JsonEventFormatter(), IntegerExtension)[IntegerExtension]);
+    }
+
     private static void AssertDecodeThenEqual(CloudEvent cloudEvent, Message message)
     {
         var encodedAmqpMessage = message.Encode();
